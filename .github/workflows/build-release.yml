@@ -1,0 +1,97 @@
+# Builds the Save Instants bundle and publishes it as a GitHub Release.
+#
+# Push a tag like v1.0.1 (it must equal "version" in gradle.properties, with a leading v), or run it
+# by hand from the Actions tab. The release carries patches-<version>.mpp, and the workflow commits
+# patches-bundle.json so Morphe Manager can follow the repository as a patch source.
+#
+# This workflow has not been run yet: the first tag is its first test.
+
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Read the version
+        id: version
+        run: |
+          version=$(grep -E '^version\s*=' gradle.properties | head -n1 | sed -E 's/^version\s*=\s*//' | tr -d '\r ')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: The tag must match gradle.properties
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          if [ "${GITHUB_REF_NAME}" != "v${{ steps.version.outputs.version }}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match version ${{ steps.version.outputs.version }} in gradle.properties"
+            exit 1
+          fi
+
+      - name: Wiring check
+        run: python scripts/check-wiring.py
+
+      - name: Unit tests
+        run: ./gradlew :extensions:instagram:testDebugUnitTest --no-daemon --console=plain
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build the bundle
+        run: ./gradlew :patches:buildAndroid --no-daemon --console=plain
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Write patches-bundle.json
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          cat > patches-bundle.json <<EOF
+          {
+            "name": "Save Instants",
+            "created_at": "$(date -u +%Y-%m-%dT%H:%M:%S)",
+            "description": "Save Instants v${version}",
+            "download_url": "https://github.com/${{ github.repository }}/releases/download/v${version}/patches-${version}.mpp",
+            "signature_download_url": "",
+            "version": "${version}"
+          }
+          EOF
+          sed -i 's/^          //' patches-bundle.json
+
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: patches/build/libs/patches-${{ steps.version.outputs.version }}.mpp
+          generate_release_notes: true
+
+      - name: Commit patches-bundle.json
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+          git checkout "${GITHUB_SHA}" -- patches-bundle.json || true
+          git add patches-bundle.json
+          git diff --cached --quiet || (git commit -m "Update patches-bundle.json for ${GITHUB_REF_NAME}" && git push origin main)
