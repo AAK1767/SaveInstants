@@ -58,6 +58,9 @@ public final class Settings {
     /** Capture received Instants while they are viewed. Off to start: the person turns it on. */
     public static final BoolSetting SAVE_INSTANTS = new BoolSetting("save_instants", false);
 
+    /** Show a download button over Instagram's Instants viewer, where this Instagram build allows it. */
+    public static final BoolSetting SHOW_VIEWER_BUTTON = new BoolSetting("show_viewer_button", true);
+
     /**
      * Comma-separated usernames (without @) to capture Instants from. Empty means everyone.
      */

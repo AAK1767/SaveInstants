@@ -9,7 +9,8 @@ fails (or, worse, silently does nothing) on the phone. This catches that in a se
     python scripts/check-wiring.py          # exit 0 = wired, 1 = broken
 
 Checks:
-  1. every Bridge("name", ...) in MediaBridges.kt has a `public static ... name(Object)` stub in InstagramMedia.java
+  1. every Bridge("name", ...) in MediaBridges.kt has a `public static ... name(Object)` stub in InstagramMedia.java,
+     and every VIEWER_STUB_* in ViewerButton.kt has its stub in Viewer.java
   2. every extension method the patch calls by descriptor (invoke-static ... Lapp/saveinstants/extension/X;->m(sig)ret)
      exists in X.java with that exact name, parameter types and return type
   3. every InstagramMedia stub the extension code uses has a Bridge, so no capture reads a stub left returning null
@@ -66,6 +67,19 @@ for name in sorted(bridges):
     if not any(static and types == ["Object"] for _, types, static in sigs):
         fail("MediaBridges.kt bridges '%s' but InstagramMedia.java has no `static ... %s(Object)` for it" % (name, name))
 
+# 1b. the viewer button's stubs, which the patch rewrites by name (ViewerButton.kt: VIEWER_STUB_*)
+viewer = java_methods(EXT / "Viewer.java")
+viewer_shapes = {"currentItem": ["Object"], "available": []}
+viewer_kt = (KT / "saveinstants/ViewerButton.kt").read_text(encoding="utf-8")
+viewer_stubs = re.findall(r'const val VIEWER_STUB_\w+ = "(\w+)"', viewer_kt)
+if not viewer_stubs:
+    fail("ViewerButton.kt declares no VIEWER_STUB_* constants")
+for name in viewer_stubs:
+    want = viewer_shapes.get(name)
+    if want is None:
+        fail("ViewerButton.kt rewrites a Viewer stub '%s' that check-wiring.py does not know the shape of" % name); continue
+    if not any(static and types == want for _, types, static in viewer.get(name, [])):
+        fail("ViewerButton.kt rewrites Viewer.%s but Viewer.java has no `static ... %s(%s)`" % (name, name, ", ".join(want)))
 # 2. descriptors the patch calls
 text = "\n".join(p.read_text(encoding="utf-8") for p in KT.rglob("saveinstants/*.kt"))
 consts = {"$EXTENSION_PACKAGE": "Lapp/saveinstants/extension"}

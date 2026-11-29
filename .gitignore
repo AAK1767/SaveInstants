@@ -82,3 +82,8 @@ Roadmap_Blocked.md
 
 # One-off helper scripts never belong at the root
 /*.py
+
+# Instagram APKs pulled for analysis: third-party, hundreds of MB, never committed
+/apk/
+/tools/
+/analysis/

@@ -69,6 +69,24 @@ final class MenuPage {
                         + "be reopened or downloaded later."),
                 Settings.SAVE_INSTANTS.get(),
                 on -> Settings.SAVE_INSTANTS.save(on)));
+        // Present only where the patch found Instagram's Instants viewer. Elsewhere the row says so
+        // and does nothing, so a missing button is explained rather than a mystery.
+        boolean viewerHooked = Viewer.available();
+        View viewerRow = switchRow(context, palette, SettingsIcons.DOWNLOADS,
+                L10n.t(context, "Download button on Instants"),
+                viewerHooked
+                        ? L10n.t(context, "Shows a download button over an Instant while you view it.")
+                        : L10n.t(context, "Not available in this Instagram version."),
+                viewerHooked && Settings.SHOW_VIEWER_BUTTON.get(),
+                on -> {
+                    if (viewerHooked) Settings.SHOW_VIEWER_BUTTON.save(on);
+                });
+        if (!viewerHooked) {
+            viewerRow.setAlpha(0.5f);
+            viewerRow.setOnClickListener(null);
+            viewerRow.setClickable(false);
+        }
+        rows.addView(viewerRow);
         rows.addView(row(context, palette, SettingsIcons.FEED,
                 L10n.t(context, "Saved Instants"),
                 L10n.t(context, "Browse received Instants captured on this phone and download them."),

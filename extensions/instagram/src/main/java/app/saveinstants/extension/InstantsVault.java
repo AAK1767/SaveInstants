@@ -113,6 +113,75 @@ public final class InstantsVault {
         }
     }
 
+    /**
+     * What an Instant's Media says about it: its id, who sent it, when, and the address of its video
+     * or of its largest picture. Used by the viewer's download button.
+     *
+     * <p>The choice of addresses is the one {@link #noteMedia} makes. It is repeated rather than
+     * shared so the capture path, which has been proven on a phone, stays exactly as it was.
+     */
+    static final class Snapshot {
+        final String id;
+        final String username;
+        final String imageUrl;
+        final String videoUrl;
+        final Long takenAtMs;
+
+        Snapshot(String id, String username, String imageUrl, String videoUrl, Long takenAtMs) {
+            this.id = id;
+            this.username = username;
+            this.imageUrl = imageUrl;
+            this.videoUrl = videoUrl;
+            this.takenAtMs = takenAtMs;
+        }
+    }
+
+    /** The {@link Snapshot} of [media], or null when it has no id or no address to fetch. Never throws. */
+    static Snapshot snapshot(Object media) {
+        if (media == null) return null;
+        try {
+            String id = InstagramMedia.mediaId(media);
+            if (id == null || id.isEmpty()) return null;
+            Object owner = InstagramMedia.owner(media);
+            String username = owner == null ? null : InstagramMedia.username(owner);
+            Long takenAt = InstagramMedia.takenAt(media);
+
+            String videoUrl = null;
+            List<?> videoVersions = InstagramMedia.videoVersions(media);
+            if (videoVersions != null) {
+                for (Object version : videoVersions) {
+                    String url = InstagramMedia.versionUrl(version);
+                    if (url != null && !url.isEmpty()) {
+                        videoUrl = url;
+                        break;
+                    }
+                }
+            }
+
+            String imageUrl = null;
+            Object imageVersions = InstagramMedia.imageVersions(media);
+            if (imageVersions != null) {
+                List<?> candidates = InstagramMedia.imageCandidates(imageVersions);
+                if (candidates != null) {
+                    Object largest = null;
+                    int largestSize = -1;
+                    for (Object candidate : candidates) {
+                        int size = InstagramMedia.candidateWidth(candidate) * InstagramMedia.candidateHeight(candidate);
+                        if (size > largestSize) {
+                            largestSize = size;
+                            largest = candidate;
+                        }
+                    }
+                    if (largest != null) imageUrl = InstagramMedia.candidateUrl(largest);
+                }
+            }
+            if (videoUrl == null && imageUrl == null) return null;
+            return new Snapshot(id, username, imageUrl, videoUrl, takenAt == null ? null : takenAt * 1000L);
+        } catch (Throwable failure) {
+            Logger.printException(() -> "Save Instants: could not read an Instant's media", failure);
+            return null;
+        }
+    }
     public static final class Database extends SQLiteOpenHelper {
         private static volatile Database instance;
 

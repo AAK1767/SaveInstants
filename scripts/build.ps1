@@ -24,6 +24,19 @@ Set-Location $root
 
 if (-not $env:GITHUB_ACTOR) { $env:GITHUB_ACTOR = 'dummy' }
 if (-not $env:GITHUB_TOKEN) { $env:GITHUB_TOKEN = 'dummy' }
+
+# Gradle and javac write harmless notes ("uses a deprecated API") to stderr, which Windows PowerShell 5.1
+# would turn into a terminating error under -ErrorAction Stop. Judge by the exit code instead.
+function Gradle {
+    $previous = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        & .\gradlew.bat @args 2>&1 | ForEach-Object { Write-Host "$_" }
+        return $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+}
 $extra = @('--no-daemon', '--console=plain')
 if ($Offline) { $extra += '--offline' }
 
@@ -32,12 +45,12 @@ python (Join-Path $PSScriptRoot 'check-wiring.py')
 if ($LASTEXITCODE -ne 0) { throw 'The Kotlin patch and the Java extension no longer agree. See above.' }
 
 Write-Host '== unit tests' -ForegroundColor Cyan
-& .\gradlew.bat ':extensions:instagram:testDebugUnitTest' @extra
-if ($LASTEXITCODE -ne 0) { throw 'Unit tests failed.' }
+$code = Gradle ':extensions:instagram:testDebugUnitTest' @extra
+if ($code -ne 0) { throw 'Unit tests failed.' }
 
 Write-Host '== bundle' -ForegroundColor Cyan
-& .\gradlew.bat ':patches:buildAndroid' @extra
-if ($LASTEXITCODE -ne 0) { throw 'The bundle did not build.' }
+$code = Gradle ':patches:buildAndroid' @extra
+if ($code -ne 0) { throw 'The bundle did not build.' }
 
 $bundle = Get-ChildItem (Join-Path $root 'patches\build\libs') -Filter 'patches-*.mpp' |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1

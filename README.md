@@ -17,6 +17,9 @@ fork to keep in sync.
     download, delete).
   * **Capture Instants from**: usernames to capture from; empty means everyone.
   * **Licenses**: the open-source notices.
+* A round **download button over Instagram's Instants viewer**, left of its grid icon, saves the Instant on
+  screen in one tap. It is best effort: where an Instagram build changes the viewer, the patch still applies
+  without it, warns in the patch log, and the menu row says it is unavailable. It can be switched off in the menu.
 * While capture is on, an Instant you view is recorded. Nothing is captured from Instants you don't open.
 * **Download** saves to `Pictures/Instants` or `Movies/Instants` in your gallery.
 
@@ -57,7 +60,7 @@ patches/        the Kotlin patch (what is changed in Instagram)
   .../misc/extension/ HushGram's bytecode-search helpers (kept identical to upstream)
   .../util/           HushGram's register-safety utilities (kept identical to upstream)
 extensions/instagram/   the Java that runs inside Instagram (vault, pages, saving)
-scripts/        build.ps1, patch-apk.ps1, check-wiring.py
+scripts/        build.ps1, patch-apk.ps1, check-wiring.py, dex.ps1 (search Instagram's code, no jadx needed)
 docs/UPDATING.md        keeping it working on new Instagram versions
 ```
 
