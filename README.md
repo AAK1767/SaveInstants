@@ -26,17 +26,39 @@ fork to keep in sync.
 Captured Instants are recorded in a database inside Instagram's private app data. Clearing
 Instagram's data or uninstalling it removes them, so download anything you want to keep.
 
-## Using it
+## Add it to Morphe
 
-1. Build the bundle (below) or take `patches-<version>.mpp` from a release.
-2. In **Morphe Manager**, add it as a local patch source.
-3. Patch Instagram and install.
+**On your Android phone, open this link and tap *Open in Morphe*:**
+
+### [Add Save Instants to Morphe](https://morphe.software/add-source?github=AAK1767/SaveInstants)
+
+That adds this repository as a patch source, so Morphe Manager can also offer you each new version.
+
+If the link doesn't open Manager, add the source by hand, either way:
+
+* In Morphe Manager, **Settings > Sources**, add `AAK1767/SaveInstants`; or
+* use the source URL `https://raw.githubusercontent.com/AAK1767/SaveInstants/main/patches-bundle.json`.
+
+Then:
+
+1. Pick your Instagram APK (the supported version is below).
+2. Select the **Save Instants** patch and tap **Patch**.
+3. Install the result, then open Instagram's **Settings and activity**: the **Save Instants** row is at the top.
+
+Notes:
+
+* **Morphe Manager 2.6.0.** This bundle is built on Morphe patcher 2.4.0, which is what the stable Manager 2.6.0
+  bundles. A Manager that bundles an older patcher will refuse it.
+* **Install over stock Instagram:** Android won't put a patched app over the original, so uninstall the stock
+  one first. Keep Manager's signing key after your first patch (back it up), because every update has to be signed
+  with the same key to install over the last.
+* **No GitHub release yet?** Build the bundle yourself (below) and load `patches-<version>.mpp` in Manager as a
+  local bundle instead.
 
 Supported Instagram version: see `INSTAGRAM_TARGET_VERSION` in
 `patches/src/main/kotlin/app/morphe/patches/shared/compat/AppCompatibilities.kt`. Other versions
 often still work; see [docs/UPDATING.md](docs/UPDATING.md) for how to check one and how to fix the
 patch when Instagram changes.
-
 ## Building
 
 Needs a JDK (21 or newer), the Android SDK (path in `local.properties`, `sdk.dir=...`) and Python 3.
