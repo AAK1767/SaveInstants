@@ -52,8 +52,9 @@ Notes:
 * **Install over stock Instagram:** Android won't put a patched app over the original, so uninstall the stock
   one first. Keep Manager's signing key after your first patch (back it up), because every update has to be signed
   with the same key to install over the last.
-* **No GitHub release yet?** Build the bundle yourself (below) and load `patches-<version>.mpp` in Manager as a
-  local bundle instead.
+* **Shows as "unnamed" or "couldn't find the patch metadata"?** The repository needs `patches-list.json` and a
+  GitHub release carrying `patches-<version>.mpp`; see *Releasing* in [docs/UPDATING.md](docs/UPDATING.md).
+  Meanwhile you can build the bundle yourself (below) and load it in Manager as a local bundle.
 
 Supported Instagram version: see `INSTAGRAM_TARGET_VERSION` in
 `patches/src/main/kotlin/app/morphe/patches/shared/compat/AppCompatibilities.kt`. Other versions

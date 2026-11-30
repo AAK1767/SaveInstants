@@ -3,8 +3,9 @@
     Builds the Save Instants patch bundle (patches\build\libs\patches-<version>.mpp).
 
 .DESCRIPTION
-    Runs the wiring check, the extension's unit tests and the bundle build, in that order, and
-    stops at the first failure.
+    Runs the wiring check, the extension's unit tests, the bundle build and the patches-list.json
+    generation, in that order, and stops at the first failure. Commit patches-list.json with each
+    release: Morphe Manager reads it from the repository root, and without it shows the source as unnamed.
 
     Morphe's Gradle plugin will not even configure the build without GitHub credentials for its
     package registry. Nothing is downloaded from it when the dependencies are already cached, so
@@ -51,6 +52,10 @@ if ($code -ne 0) { throw 'Unit tests failed.' }
 Write-Host '== bundle' -ForegroundColor Cyan
 $code = Gradle ':patches:buildAndroid' @extra
 if ($code -ne 0) { throw 'The bundle did not build.' }
+
+Write-Host '== patches-list.json' -ForegroundColor Cyan
+$code = Gradle ':patches:generatePatchesList' @extra
+if ($code -ne 0) { throw 'patches-list.json was not generated.' }
 
 $bundle = Get-ChildItem (Join-Path $root 'patches\build\libs') -Filter 'patches-*.mpp' |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
