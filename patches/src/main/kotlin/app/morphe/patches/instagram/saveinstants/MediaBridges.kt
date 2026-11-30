@@ -15,7 +15,12 @@ import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.Method
+import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 
 /** Instagram's post, reel, story or Instant media, which keeps its name. */
 internal const val MEDIA = "Lcom/instagram/feed/media/Media;"
@@ -71,9 +76,7 @@ internal fun BytecodePatchContext.mediaBridges(patch: String): () -> Unit {
     val owner = pandoGetter(patch, MEDIA, "user", USER)
     val takenAt = pandoGetter(patch, MEDIA, "taken_at", "Ljava/lang/Long;")
     val username = pandoGetter(patch, USER, "username", "Ljava/lang/String;")
-    val mediaId = classDefBy(MEDIA).methods.singleOrNull {
-        it.name == "getId" && it.parameterTypes.isEmpty() && it.returnType == "Ljava/lang/String;"
-    } ?: throw PatchException("$patch: $MEDIA has no getId()")
+    val mediaId = mediaIdGetter(patch)
     // A version comes as either of Instagram's two classes, so it's read through their interface,
     // by the name the tree-backed class gives the getter.
     val versionUrl = throughInterface(patch, VIDEO_VERSION, PANDO_VIDEO_VERSION, "url", "Ljava/lang/String;")
@@ -128,6 +131,43 @@ internal fun BytecodePatchContext.throughInterface(patch: String, type: String, 
 /** The class [type], which the bridges call through invoke-interface, so it has to be an interface. */
 private fun BytecodePatchContext.anInterface(patch: String, type: String) = classDefBy(type).also {
     if (!AccessFlags.INTERFACE.isSet(it.accessFlags)) throw PatchException("$patch: $type is no longer an interface")
+}
+
+private const val LIVE_TREE_CREATE =
+    "Lcom/instagram/pando/livetree/LiveTreeJNI;->create(Ljava/lang/String;Ljava/lang/String;Lcom/instagram/pando/livetree/SupportedFieldsJNI;)Lcom/instagram/pando/livetree/LiveTreeJNI;"
+
+/** HushGram's fallback locates the ID field through the constructor's LiveTree create call. */
+private fun BytecodePatchContext.mediaIdGetter(patch: String): Method {
+    val methods = classDefBy(MEDIA).methods
+    val getters = methods.filter {
+        it.parameterTypes.isEmpty() && it.returnType == "Ljava/lang/String;" &&
+            AccessFlags.PUBLIC.isSet(it.accessFlags) && !AccessFlags.STATIC.isSet(it.accessFlags)
+    }
+    getters.singleOrNull { it.name == "getId" }?.let { return it }
+
+    val fields = methods.filter { it.name == "<init>" }.mapNotNull { constructor ->
+        val code = constructor.implementation?.instructions?.toList() ?: return@mapNotNull null
+        val create = code.indexOfFirst { (it as? ReferenceInstruction)?.reference?.toString() == LIVE_TREE_CREATE }
+        if (create < 0) return@mapNotNull null
+        val idRegister = (code[create] as? FiveRegisterInstruction)?.registerD ?: return@mapNotNull null
+        code.asSequence().drop(create + 1)
+            .filter { it.opcode == Opcode.IPUT_OBJECT && (it as TwoRegisterInstruction).registerA == idRegister }
+            .map { (it as ReferenceInstruction).reference as FieldReference }
+            .firstOrNull { it.definingClass == MEDIA && it.type == "Ljava/lang/String;" }
+            ?.name
+    }.toSet()
+    val field = fields.singleOrNull() ?: throw PatchException("$patch: expected one media ID field on $MEDIA")
+    return getters.singleOrNull { getter ->
+        val code = getter.implementation?.instructions?.filter { it.opcode != Opcode.NOP } ?: return@singleOrNull false
+        if (code.size != 2 || code[0].opcode != Opcode.IGET_OBJECT || code[1].opcode != Opcode.RETURN_OBJECT) {
+            return@singleOrNull false
+        }
+        val read = code[0] as TwoRegisterInstruction
+        val reference = (read as ReferenceInstruction).reference as FieldReference
+        reference.definingClass == MEDIA && reference.name == field &&
+            read.registerB == getter.implementation!!.registerCount - 1 &&
+            read.registerA == (code[1] as OneRegisterInstruction).registerA
+    } ?: throw PatchException("$patch: expected one getter for media ID field $MEDIA->$field")
 }
 
 /** Finds each bridge's stub, and answers the step that writes its body. */

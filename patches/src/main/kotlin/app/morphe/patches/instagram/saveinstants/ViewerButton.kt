@@ -9,7 +9,7 @@
  *
  *  - its constructor, which means the viewer has been opened;
  *  - its onCleared(), which means it has been closed;
- *  - its own static accessor for the Instant now on top, which is how the button knows what to save.
+ *  - how it reads the Instant now on top, either directly or through the viewer state.
  *
  * Only the view model's class name is a fixed string, and it is in a package Instagram keeps. The
  * other two are found by their shape, so a release that renames its members doesn't matter.
@@ -30,7 +30,11 @@ import app.morphe.patches.instagram.misc.extension.requireThisIntact
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.Method
+import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 
 private const val WHAT = "Save Instants viewer button"
@@ -51,9 +55,8 @@ internal class ViewerAnchors(
     val constructorReturns: List<Int>,
     /** The view model's `onCleared()` override. */
     val clearedName: String,
-    /** The view model's static `(ViewModel) -> item` accessor for the Instant now on top. */
-    val accessorName: String,
-    val itemType: String,
+    /** Instructions that read the front item and leave it in p0. */
+    val readItem: String,
 )
 
 internal sealed interface ViewerSearch {
@@ -67,8 +70,7 @@ private fun Method.isStatic() = AccessFlags.STATIC.isSet(accessFlags)
 
 /**
  * Finds what the viewer button hooks, without changing anything. [itemType] is the Instant item
- * class the capture hook already found: the accessor is the view model's static method that takes
- * the view model and returns exactly that, so the two features are held to the same class.
+ * class the capture hook already found, so both features use the same item type.
  */
 internal fun BytecodePatchContext.findViewerAnchors(itemType: String): ViewerSearch {
     val model = classDefByOrNull(VIEWER_MODEL)
@@ -111,16 +113,8 @@ internal fun BytecodePatchContext.findViewerAnchors(itemType: String): ViewerSea
         )
     }
 
-    val accessors = model.methods.filter { method ->
-        method.isStatic() && method.returnType == itemType &&
-            method.parameterTypes.map(Any::toString) == listOf(VIEWER_MODEL)
-    }
-    if (accessors.size != 1) {
-        return ViewerSearch.Missing(
-            "expected one static accessor on the viewer's view model returning the Instant item, found " +
-                if (accessors.isEmpty()) "none" else accessors.joinToString { it.name },
-        )
-    }
+    val readItem = viewerItemReader(model.methods, model.fields, itemType)
+        ?: return ViewerSearch.Missing("could not uniquely resolve the viewer's current Instant")
 
     // The extension's side has to be there too, or the hooks would call into nothing.
     val stubs = classDefByOrNull(VIEWER)?.methods
@@ -133,7 +127,73 @@ internal fun BytecodePatchContext.findViewerAnchors(itemType: String): ViewerSea
         return ViewerSearch.Missing("the extension's Viewer class lacks its $VIEWER_STUB_CURRENT_ITEM or $VIEWER_STUB_AVAILABLE stub")
     }
 
-    return ViewerSearch.Found(ViewerAnchors(returns, cleared.single().name, accessors.single().name, itemType))
+    return ViewerSearch.Found(ViewerAnchors(returns, cleared.single().name, readItem))
+}
+
+/** Instagram 457 reads the front item from the same state flow that supplies its viewer UI. */
+private fun BytecodePatchContext.viewerItemReader(
+    methods: Iterable<Method>,
+    fields: Iterable<FieldReference>,
+    itemType: String,
+): String? {
+    val direct = methods.filter {
+        it.isStatic() && AccessFlags.PUBLIC.isSet(it.accessFlags) && it.returnType == itemType &&
+            it.parameterTypes.map(Any::toString) == listOf(VIEWER_MODEL)
+    }
+    if (direct.isNotEmpty()) {
+        val accessor = direct.singleOrNull() ?: return null
+        return "invoke-static { p0 }, $accessor\nmove-result-object p0"
+    }
+
+    // The viewer's instance method that extracts an Instant ID reads the live state and casts
+    // one of its items to the same Instant type that the capture hook found.
+    val readers = methods.filter {
+        !it.isStatic() && it.parameterTypes.isEmpty() && it.returnType == "Ljava/lang/String;"
+    }.flatMap { method ->
+        val code = method.implementation?.instructions?.toList() ?: return@flatMap emptyList()
+        if (code.none { it.opcode == Opcode.CHECK_CAST && (it as ReferenceInstruction).reference.toString() == itemType }) {
+            return@flatMap emptyList()
+        }
+        code.windowed(4).mapNotNull { steps ->
+            if (steps.map { it.opcode } != listOf(Opcode.IGET_OBJECT, Opcode.INVOKE_INTERFACE, Opcode.MOVE_RESULT_OBJECT, Opcode.CHECK_CAST)) {
+                return@mapNotNull null
+            }
+            val read = steps[0] as TwoRegisterInstruction
+            val receiver = (steps[1] as FiveRegisterInstruction).registerC
+            val result = (steps[2] as OneRegisterInstruction).registerA
+            if (read.registerB != method.implementation!!.registerCount - 1 ||
+                read.registerA != receiver || result != (steps[3] as OneRegisterInstruction).registerA
+            ) return@mapNotNull null
+
+            val field = (read as ReferenceInstruction).reference as FieldReference
+            val value = (steps[1] as ReferenceInstruction).reference as MethodReference
+            if (field.definingClass != VIEWER_MODEL || value.definingClass != field.type ||
+                value.name != "getValue" || value.parameterTypes.isNotEmpty() || value.returnType != "Ljava/lang/Object;" ||
+                fields.none { it.name == field.name && it.type == field.type }
+            ) return@mapNotNull null
+
+            val state = (steps[3] as ReferenceInstruction).reference.toString()
+            Triple(field, value, state)
+        }
+    }.distinct()
+    val (field, value, state) = readers.singleOrNull() ?: return null
+    val stateClass = classDefByOrNull(state) ?: return null
+    if (!AccessFlags.PUBLIC.isSet(stateClass.accessFlags)) return null
+    val item = stateClass.methods.singleOrNull {
+        !it.isStatic() && AccessFlags.PUBLIC.isSet(it.accessFlags) &&
+            it.parameterTypes.isEmpty() && it.returnType == itemType
+    } ?: return null
+
+    return """
+        iget-object p0, p0, $field
+        invoke-interface { p0 }, $value
+        move-result-object p0
+        check-cast p0, $state
+        if-eqz p0, :no_item
+        invoke-virtual { p0 }, $item
+        move-result-object p0
+        :no_item
+    """.trimIndent()
 }
 
 /** Writes the hooks [findViewerAnchors] found. Everything it needs was found there, so it can't stop half way. */
@@ -160,8 +220,7 @@ internal fun BytecodePatchContext.hookViewer(anchors: ViewerAnchors) {
         0,
         """
             check-cast p0, $VIEWER_MODEL
-            invoke-static { p0 }, $VIEWER_MODEL->${anchors.accessorName}($VIEWER_MODEL)${anchors.itemType}
-            move-result-object p0
+            ${anchors.readItem}
             return-object p0
         """,
     )

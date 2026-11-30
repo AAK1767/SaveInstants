@@ -37,7 +37,7 @@ internal object AppCompatibilities {
      */
     const val META_ROTATED_SIGNER_SHA256 = "3a10c50c18ba937506c2875e9047be74f8fd8b86fae2ff9feaa50a81fcb4c014"
 
-    /** The Instagram build this patch was last applied to and read against. */
+    /** The baseline Instagram release supported by this patch. */
     const val INSTAGRAM_TARGET_VERSION = "456.0.0.53.78"
 
     /** The version code of the arm64-v8a build of [INSTAGRAM_TARGET_VERSION] (APKMirror's arm64-v8a bundle). */
@@ -68,6 +68,11 @@ internal object AppCompatibilities {
             appIconColor = INSTAGRAM_COLOR,
             signatures = setOf(INSTAGRAM_SIGNER_SHA256, META_ROTATED_SIGNER_SHA256),
             targets = listOf(
+                AppTarget(
+                    version = "457.0.0.55.73",
+                    versionCodes = mapOf(SupportedAbi.ARM64_V8A to 386314341),
+                    minSdk = INSTAGRAM_TARGET_MIN_SDK,
+                ),
                 AppTarget(
                     version = INSTAGRAM_TARGET_VERSION,
                     versionCodes = INSTAGRAM_TARGET_VERSION_CODES,
