@@ -15,10 +15,6 @@ patches {
 dependencies {
     compileOnly(libs.morphe.patcher)
 
-    // The patch-list generator writes JSON with it. Compile-time only: the generator runs at build time, and a
-    // JSON library inside the bundle would be dead weight loaded into Morphe Manager.
-    compileOnly(libs.gson)
-
     // Required due to smali, or build fails. Can be removed once smali is bumped.
     implementation(libs.guava)
 
@@ -26,18 +22,19 @@ dependencies {
     compileOnly(project(":patches:stub"))
 }
 
-/**
- * Writes ../patches-list.json, which Morphe Manager reads from the repository root to learn a patch
- * source's name and its patches. A source without it shows up as "unnamed" with no patches.
- *
- * It reads the finished bundle, so it runs after buildAndroid. The patcher is on the classpath
- * explicitly: it is a compileOnly dependency of the patches themselves, so it is not inherited.
- */
+val patchListGenerator = sourceSets.create("patchListGenerator")
+
+dependencies {
+    add(patchListGenerator.implementationConfigurationName, libs.morphe.patcher)
+    add(patchListGenerator.implementationConfigurationName, libs.gson)
+}
+
+// Keep the generator and its dependencies outside the bundle that Morphe inspects.
 tasks.register<JavaExec>("generatePatchesList") {
     description = "Writes patches-list.json for Morphe Manager from the built bundle."
     group = "build"
     dependsOn("buildAndroid")
-    classpath = sourceSets["main"].runtimeClasspath + configurations["compileClasspath"]
+    classpath = patchListGenerator.runtimeClasspath
     mainClass.set("app.morphe.util.PatchListGeneratorKt")
     args(project.version.toString())
 }
