@@ -27,11 +27,15 @@ import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
 import app.morphe.patches.instagram.misc.extension.requireThisIntact
+import app.morphe.util.p0Register
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
+import com.android.tools.smali.dexlib2.iface.Field
 import com.android.tools.smali.dexlib2.iface.Method
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.Instruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
@@ -132,70 +136,108 @@ internal fun BytecodePatchContext.findViewerAnchors(itemType: String): ViewerSea
     return ViewerSearch.Found(ViewerAnchors(returns, cleared.single().name, readItem))
 }
 
-/** Instagram 457 reads the front item from the same state flow that supplies its viewer UI. */
+private data class StateRead(
+    val field: FieldReference,
+    val getter: MethodReference,
+    val invoke: String,
+    val state: String,
+) {
+    fun readItem(accessor: MethodReference, itemInvoke: String) = """
+        iget-object p0, p0, $field
+        $invoke { p0 }, $getter
+        move-result-object p0
+        check-cast p0, $state
+        if-eqz p0, :no_item
+        $itemInvoke { p0 }, $accessor
+        move-result-object p0
+        :no_item
+    """.trimIndent()
+}
+
+private fun Instruction.instanceInvoke(): String? = when (opcode) {
+    Opcode.INVOKE_INTERFACE, Opcode.INVOKE_INTERFACE_RANGE -> "invoke-interface"
+    Opcode.INVOKE_VIRTUAL, Opcode.INVOKE_VIRTUAL_RANGE -> "invoke-virtual"
+    else -> null
+}
+
+private fun Instruction.onlyArgument(): Int? = when (this) {
+    is FiveRegisterInstruction -> registerC.takeIf { registerCount == 1 }
+    is RegisterRangeInstruction -> startRegister.takeIf { registerCount == 1 }
+    else -> null
+}
+
+private fun stateRead(code: List<Instruction>, at: Int, receiver: Int, fields: Iterable<Field>): StateRead? {
+    val read = code[at]
+    val get = code[at + 1]
+    val result = code[at + 2]
+    val cast = code[at + 3]
+    if (read.opcode != Opcode.IGET_OBJECT || result.opcode != Opcode.MOVE_RESULT_OBJECT || cast.opcode != Opcode.CHECK_CAST) {
+        return null
+    }
+    val invoke = get.instanceInvoke() ?: return null
+    val registers = read as TwoRegisterInstruction
+    if (registers.registerB != receiver || registers.registerA != get.onlyArgument() ||
+        (result as OneRegisterInstruction).registerA != (cast as OneRegisterInstruction).registerA
+    ) return null
+
+    val field = (read as ReferenceInstruction).reference as FieldReference
+    val value = (get as ReferenceInstruction).reference as MethodReference
+    if (field.definingClass != VIEWER_MODEL || value.name != "getValue" || value.parameterTypes.isNotEmpty() ||
+        value.returnType != "Ljava/lang/Object;" || fields.none {
+            it.name == field.name && it.type == field.type && AccessFlags.PUBLIC.isSet(it.accessFlags)
+        }
+    ) return null
+    return StateRead(field, value, invoke, (cast as ReferenceInstruction).reference.toString())
+}
+
+/** The viewer reads its current Instant either through a static accessor or through its state flow. */
 private fun BytecodePatchContext.viewerItemReader(
     methods: Iterable<Method>,
-    fields: Iterable<FieldReference>,
+    fields: Iterable<Field>,
     itemType: String,
 ): String? {
     val direct = methods.filter {
         it.isStatic() && AccessFlags.PUBLIC.isSet(it.accessFlags) && it.returnType == itemType &&
             it.parameterTypes.map(Any::toString) == listOf(VIEWER_MODEL)
     }
-    if (direct.isNotEmpty()) {
-        val accessor = direct.singleOrNull() ?: return null
+    direct.singleOrNull()?.let { accessor ->
         return "invoke-static { p0 }, $accessor\nmove-result-object p0"
     }
 
-    // The viewer's instance method that extracts an Instant ID reads the live state and casts
-    // one of its items to the same Instant type that the capture hook found.
-    val readers = methods.filter {
-        !it.isStatic() && it.parameterTypes.isEmpty() && it.returnType == "Ljava/lang/String;"
-    }.flatMap { method ->
-        val code = method.implementation?.instructions?.toList() ?: return@flatMap emptyList()
-        if (code.none { it.opcode == Opcode.CHECK_CAST && (it as ReferenceInstruction).reference.toString() == itemType }) {
-            return@flatMap emptyList()
-        }
-        code.windowed(4).mapNotNull { steps ->
-            if (steps.map { it.opcode } != listOf(Opcode.IGET_OBJECT, Opcode.INVOKE_INTERFACE, Opcode.MOVE_RESULT_OBJECT, Opcode.CHECK_CAST)) {
-                return@mapNotNull null
+    val nativeReads = ArrayList<String>()
+    val idReads = ArrayList<String>()
+    for (method in methods) {
+        if (method.isStatic() && method.parameterTypes.firstOrNull()?.toString() != VIEWER_MODEL) continue
+        val code = method.implementation?.instructions?.toList() ?: continue
+        val readsItemId = method.returnType == "Ljava/lang/String;" &&
+            method.parameterTypes.size == (if (method.isStatic()) 1 else 0) &&
+            code.any { it.opcode == Opcode.CHECK_CAST && (it as ReferenceInstruction).reference.toString() == itemType }
+        for (at in 0..code.size - 4) {
+            val access = stateRead(code, at, method.p0Register, fields) ?: continue
+            val state = classDefByOrNull(access.state) ?: continue
+            if (!AccessFlags.PUBLIC.isSet(state.accessFlags)) continue
+            val getters = state.methods.filter {
+                !it.isStatic() && AccessFlags.PUBLIC.isSet(it.accessFlags) &&
+                    it.parameterTypes.isEmpty() && it.returnType == itemType
             }
-            val read = steps[0] as TwoRegisterInstruction
-            val receiver = (steps[1] as FiveRegisterInstruction).registerC
-            val result = (steps[2] as OneRegisterInstruction).registerA
-            if (read.registerB != method.implementation!!.registerCount - 1 ||
-                read.registerA != receiver || result != (steps[3] as OneRegisterInstruction).registerA
-            ) return@mapNotNull null
+            // Use the exact getter called by the viewer when it opens the current Instant's
+            // actions. This works even when Redex has inlined or removed its ID helper.
+            val next = code.getOrNull(at + 4)
+            val invoke = next?.instanceInvoke()
+            val called = (next as? ReferenceInstruction)?.reference as? MethodReference
+            if (invoke != null && next.onlyArgument() == (code[at + 3] as OneRegisterInstruction).registerA &&
+                called?.definingClass == access.state && called.returnType == itemType &&
+                called.parameterTypes.isEmpty() && getters.any { it.name == called.name }
+            ) nativeReads += access.readItem(called, invoke)
 
-            val field = (read as ReferenceInstruction).reference as FieldReference
-            val value = (steps[1] as ReferenceInstruction).reference as MethodReference
-            if (field.definingClass != VIEWER_MODEL || value.definingClass != field.type ||
-                value.name != "getValue" || value.parameterTypes.isNotEmpty() || value.returnType != "Ljava/lang/Object;" ||
-                fields.none { it.name == field.name && it.type == field.type }
-            ) return@mapNotNull null
-
-            val state = (steps[3] as ReferenceInstruction).reference.toString()
-            Triple(field, value, state)
+            if (readsItemId) {
+                val getter = getters.singleOrNull() ?: continue
+                val itemInvoke = if (AccessFlags.INTERFACE.isSet(state.accessFlags)) "invoke-interface" else "invoke-virtual"
+                idReads += access.readItem(getter, itemInvoke)
+            }
         }
-    }.distinct()
-    val (field, value, state) = readers.singleOrNull() ?: return null
-    val stateClass = classDefByOrNull(state) ?: return null
-    if (!AccessFlags.PUBLIC.isSet(stateClass.accessFlags)) return null
-    val item = stateClass.methods.singleOrNull {
-        !it.isStatic() && AccessFlags.PUBLIC.isSet(it.accessFlags) &&
-            it.parameterTypes.isEmpty() && it.returnType == itemType
-    } ?: return null
-
-    return """
-        iget-object p0, p0, $field
-        invoke-interface { p0 }, $value
-        move-result-object p0
-        check-cast p0, $state
-        if-eqz p0, :no_item
-        invoke-virtual { p0 }, $item
-        move-result-object p0
-        :no_item
-    """.trimIndent()
+    }
+    return nativeReads.distinct().singleOrNull() ?: idReads.distinct().singleOrNull()
 }
 
 /** Writes the hooks [findViewerAnchors] found. Everything it needs was found there, so it can't stop half way. */
