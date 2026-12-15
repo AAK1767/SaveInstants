@@ -42,12 +42,13 @@ private const val WHAT = "Save Instants viewer button"
 /** The Instants viewer's view model. It sits in a package Instagram keeps the names of. */
 internal const val VIEWER_MODEL = "Lcom/instagram/quicksnap/viewer/viewmodel/QuickSnapConsumptionViewModel;"
 
-/** The extension's side of it: the two calls the hooks make, and the two stubs the patch writes. */
+/** The extension's side of the viewer hooks. */
 internal const val VIEWER = "$EXTENSION_PACKAGE/Viewer;"
 internal const val VIEWER_OPENED_HOOK = "$EXTENSION_PACKAGE/Viewer;->onOpened(Ljava/lang/Object;)V"
 internal const val VIEWER_CLOSED_HOOK = "$EXTENSION_PACKAGE/Viewer;->onClosed(Ljava/lang/Object;)V"
 internal const val VIEWER_STUB_CURRENT_ITEM = "currentItem"
 internal const val VIEWER_STUB_AVAILABLE = "available"
+internal const val VIEWER_STUB_MEDIA_CLASS = "mediaClass"
 
 /** What [findViewerAnchors] found, by the names this build gives them. */
 internal class ViewerAnchors(
@@ -123,8 +124,9 @@ internal fun BytecodePatchContext.findViewerAnchors(itemType: String): ViewerSea
         it.isStatic() && it.name == VIEWER_STUB_CURRENT_ITEM && it.parameterTypes.map(Any::toString) == listOf("Ljava/lang/Object;")
     }
     val hasAvailable = stubs.any { it.isStatic() && it.name == VIEWER_STUB_AVAILABLE && it.parameterTypes.isEmpty() }
-    if (!hasCurrentItem || !hasAvailable) {
-        return ViewerSearch.Missing("the extension's Viewer class lacks its $VIEWER_STUB_CURRENT_ITEM or $VIEWER_STUB_AVAILABLE stub")
+    val hasMediaClass = stubs.any { it.isStatic() && it.name == VIEWER_STUB_MEDIA_CLASS && it.parameterTypes.isEmpty() }
+    if (!hasCurrentItem || !hasAvailable || !hasMediaClass) {
+        return ViewerSearch.Missing("the extension's Viewer class lacks a required viewer stub")
     }
 
     return ViewerSearch.Found(ViewerAnchors(returns, cleared.single().name, readItem))
@@ -197,7 +199,7 @@ private fun BytecodePatchContext.viewerItemReader(
 }
 
 /** Writes the hooks [findViewerAnchors] found. Everything it needs was found there, so it can't stop half way. */
-internal fun BytecodePatchContext.hookViewer(anchors: ViewerAnchors) {
+internal fun BytecodePatchContext.hookViewer(anchors: ViewerAnchors, media: String) {
     val model = mutableClassDefBy(VIEWER_MODEL)
 
     // Opened: before each return of the constructor, with the new view model as the argument. That 	his
@@ -212,7 +214,7 @@ internal fun BytecodePatchContext.hookViewer(anchors: ViewerAnchors) {
         it.name == anchors.clearedName && it.parameterTypes.isEmpty() && it.returnType == "V" && !it.isStatic()
     }.addInstruction(0, "invoke-static/range { p0 .. p0 }, $VIEWER_CLOSED_HOOK")
 
-    // The extension's two stubs: which Instant is on top, and that all of this is here.
+    // Tell the extension which Instant is on top and which class holds its media.
     val stubs = mutableClassDefBy(VIEWER).methods
     stubs.single {
         it.isStatic() && it.name == VIEWER_STUB_CURRENT_ITEM && it.parameterTypes.map(Any::toString) == listOf("Ljava/lang/Object;")
@@ -222,6 +224,15 @@ internal fun BytecodePatchContext.hookViewer(anchors: ViewerAnchors) {
             check-cast p0, $VIEWER_MODEL
             ${anchors.readItem}
             return-object p0
+        """,
+    )
+    stubs.single {
+        it.isStatic() && it.name == VIEWER_STUB_MEDIA_CLASS && it.parameterTypes.isEmpty()
+    }.addInstructions(
+        0,
+        """
+            const-class v0, $media
+            return-object v0
         """,
     )
     stubs.single {
